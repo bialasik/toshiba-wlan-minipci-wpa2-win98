@@ -1,0 +1,10 @@
+# Pliki producentów (Agere/Lucent/Toshiba), firmware i wszystko, co z nich powstaje: nie commitować
+vendor/
+work/
+*.exe
+*.EXE
+__pycache__/
+
+# Wyniki budowania
+build/
+.DS_Store
