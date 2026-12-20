@@ -28,8 +28,9 @@ analizujemy tylko po to, żeby zrozumieć sprzęt (interoperacyjność).
 - **Nie kopiujemy kodu producentów** (Agere/Lucent/Toshiba) ani kodu na licencjach
   niezgodnych z naszą (np. GPL ze sterownika `orinoco` w Linuksie) do nowego sterownika,
   także przepisanego 1:1. Opisujemy interfejs sprzętu własnymi słowami, potem implementujemy.
-- **Nie commitujemy** binariów producentów, firmware ani wyników dekompilacji.
-  `vendor/` i `work/` są w `.gitignore`.
+- W `vendor/` publikujemy oryginalny `agere_sta_fw.bin` 9.48 z `LICENCE.agere` i osobną
+  łatkę g. Pozostałe pliki producentów, wyniki dekompilacji, odczyty PDA i złożone obrazy
+  z danymi karty zostają w ignorowanym `work/`.
 
 ## Bezpieczeństwo
 

@@ -133,8 +133,9 @@ pomocniczy, czyta go z powrotem (0 różnic za każdym razem) i uruchamia. Obraz
 `tools/hermesfw.py` z pliku firmware Agere (HFW000) i danych fabrycznych odczytanych z karty
 (kalibracja nadajnika, kanały, MAC); opcjonalny plik łatki zmienia pojedyncze słowa, a pól danych
 fabrycznych ruszyć nie może. Pamięci flash nic nie zapisuje: reset karty (`CARDRST.EXE`) wraca
-do 6.14. Po załadowaniu karta zgłasza 9.48, maska kanałów 07ff i MAC bez zmian. Firmware, obrazy
-i łatki leżą tylko w `work/fw-agere/` (zawierają MAC i numer seryjny, licencja na zmiany niejasna).
+do 6.14. Po załadowaniu karta zgłasza 9.48, maska kanałów 07ff i MAC bez zmian. Oryginalny plik Agere,
+jego licencja i osobna łatka g są w `vendor/`. Złożone obrazy zawierają MAC i numer seryjny
+i pozostają w `work/fw-agere/`.
 
 Różnice 9.48 względem 6.14 ważne dla hosta: słowo sterujące TX pod 0x2C zamiast 0x0C, długość
 tylko w nagłówku 802.3; bufor raz zlecony do nadania odmawia drugiego zlecenia (kod 127), więc

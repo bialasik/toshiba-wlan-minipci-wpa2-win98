@@ -1,0 +1,8 @@
+# ramka z bitem Protected wychodzi dokladnie tak, jak podal komputer (bez WEP)
+1ef8d4 2b40 ffff   # naglowek: zawsze droga zwyklej ramki
+1efa02 b902 ffff   # tresc: nie wlaczaj portu szyfrujacego
+1efbca 2b40 ffff   # po ramce: bez ponownego przygotowania klucza
+# nadawanie: adres 1 zostaje taki, jak podal komputer (bez wpisywania pustego BSSID)
+1f9380 2a08 ffff   # fc9c0
+# odbior: ramki do nas zawsze droga trybu monitora (lista adresow, potem do komputera ze stanem 0700)
+1f1f5c 004a ffff   # f8fae

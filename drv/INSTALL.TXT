@@ -1,0 +1,60 @@
+HWPA for Windows 98 SE - experimental driver
+===========================================
+
+Hardware tested: Toshiba Tecra 8200, Lucent/Agere Hermes-I, 802.11b.
+Device ID: PCMCIA\TOSHIBA-WIRELESS_LAN_CARD-E5D7
+
+The ZIP includes the original station firmware and a separate patch.
+HWPAFW.IMG must be generated for YOUR adapter before installation.
+Never reuse someone else's calibration, MAC address or channel settings.
+
+1. Back up the registry with SCANREGW /BACKUP. Keep a recovery plan.
+   The test laptop used existing TCP/IP bindings. Installation through
+   the INF still needs verification.
+
+2. Obtain the card's factory data (PDA). Skip this step if you already
+   have a PDA.TXT dump from FWRAM for this adapter.
+
+   In Windows 98, check Device Manager for the card's assigned 64-byte
+   I/O range. The card must have power and resources, with no network
+   driver accessing it. Stop if you cannot confirm these conditions.
+   Never run FWRAM while HWPA or another driver controls the card.
+
+   Run the following from the extracted folder ONLY if the range starts
+   at D000. Otherwise substitute the verified starting port in hex.
+
+   FWRAM.EXE PDA.TXT D000 pda
+
+   This command reads the factory data. Do not use the load mode here.
+   Check the output file for PDA lines and the final success code 0.
+
+3. On a computer with Python 3.9 or newer, place PDA.TXT in the extracted
+   folder. Run this single line from that folder (use python on Windows).
+
+   python3 -I hermesfw.py vendor/agere_sta_fw.bin PDA.TXT HWPAFW.IMG vendor/patch-g.txt
+
+   The result should be 64540 bytes with five patched words. Stop on any
+   error. Keep PDA.TXT and HWPAFW.IMG private. Do not publish either file.
+
+4. Put HWPAFW.IMG next to HWPA.INF and HWPA.SYS on the Windows 98 PC.
+   Use Device Manager to select the matching adapter, update its driver
+   and point Have Disk to HWPA.INF. Do not force a mismatched hardware ID.
+   The driver expects HWPAFW.IMG in the Windows SYSTEM directory.
+   The image is loaded into card RAM at startup. Flash is unchanged.
+
+5. Copy WIFI.EXE and HWCTL.EXE to C:\WIFITEST. Optionally run WIFILINK.EXE
+   to create a desktop shortcut pointing to C:\WIFITEST\WIFI.EXE.
+
+   Open WIFI.EXE. Click Szukaj sieci (Scan), select the network, enter
+   the WPA2 passphrase and click Polacz (Connect). The actual buttons
+   use Polish accents. Click Rozlacz (Disconnect) before scanning again.
+   Use 2.4 GHz WPA2-Personal with AES-CCMP for pairwise and group traffic.
+
+Diagnostics from C:\WIFITEST
+
+   HWCTL.EXE STATUS.TXT status
+   HWCTL.EXE LOG.TXT log
+   HWCTL.EXE IP.TXT ip
+
+If Windows fails to start, use F8 and Safe Mode to restore the previous
+driver, or restore your registry backup from DOS with SCANREG /RESTORE.

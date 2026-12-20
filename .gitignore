@@ -1,5 +1,12 @@
-# Pliki producentów (Agere/Lucent/Toshiba), firmware i wszystko, co z nich powstaje: nie commitować
-vendor/
+# Tylko sprawdzone pliki do publicznego wydania. Obrazy RAM i dane PDA pozostają lokalne.
+/vendor/*
+!/vendor/agere_sta_fw.bin
+!/vendor/LICENCE.agere
+!/vendor/patch-g.txt
+!/vendor/README.md
+*.img
+*.IMG
+[Pp][Dd][Aa].[Tt][Xx][Tt]
 work/
 *.exe
 *.EXE

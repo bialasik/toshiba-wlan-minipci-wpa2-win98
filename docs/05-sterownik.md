@@ -83,6 +83,8 @@ Nie uruchamiać wtedy FWRAM, HERMT ani CARDRST. Po restarcie połączenie trzeba
 
 `make -C tests` sprawdza kryptografię i maszynę stanów WLAN na Macu (ASan i UBSan).
 `make -C drv` buduje w `drv/build/` pliki HWPA.SYS, HWPA.INF, WIFI.EXE i HWCTL.EXE.
+`make -C drv package` tworzy paczkę `drv/build/HWPA98.zip` z oryginalnym firmware i łatką g.
+Procedura przygotowania obrazu dla konkretnej karty jest w `drv/INSTALL.TXT`.
 Do instalacji przez INF potrzebny jest jeszcze osobny HWPAFW.IMG (lokalna kopia
 `work/fw-agere/ram948g.img` z danymi tej konkretnej karty). Nie dołączać go do repozytorium.
 Po każdym resecie sprzętowym wraca firmware flash. Przy inicjalizacji miniport wczytuje

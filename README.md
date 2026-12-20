@@ -2,7 +2,13 @@
 
 This experimental driver brings WPA2-PSK with AES-CCMP to the built-in Lucent/Agere Hermes-I 802.11b card in the Toshiba Tecra 8200. An NDIS 5 miniport connects the card to the Windows 98 SE TCP/IP stack. The companion Wi-Fi app lets you scan for networks, connect, and check signal strength and link statistics.
 
-**The driver requires a separate `HWPAFW.IMG` firmware image.** The tested image combines firmware 9.48, patch g, and factory calibration data from the individual card. This repository does not include the vendor firmware, patch g, or card-specific data. Building the source alone is insufficient to bring up the radio. The driver loads the image into card RAM on startup and leaves flash memory unchanged.
+## Download
+
+**[Download the Windows 98 SE driver package (ZIP)](https://github.com/bialasik/toshiba-wlan-minipci-wpa2-win98/releases/latest/download/HWPA98.zip)** · [Releases](https://github.com/bialasik/toshiba-wlan-minipci-wpa2-win98/releases) · [GitHub Actions builds](https://github.com/bialasik/toshiba-wlan-minipci-wpa2-win98/actions/workflows/build.yml)
+
+The archive includes the driver, INF, graphical manager, command-line tool, shortcut utility, firmware preparation tools, and the original Agere 9.48 firmware with patch g in `vendor/`.
+
+**Before installing, [prepare HWPAFW.IMG for your own card](drv/INSTALL.TXT).** The driver needs the MAC address, channel settings and radio calibration stored on that card. Never use an image made for a different adapter. The driver loads the prepared image into RAM and leaves flash memory unchanged.
 
 ## Tested hardware and results
 
@@ -24,12 +30,12 @@ Install GNU Make, Python 3, the MinGW-w64 cross-compiler for 32-bit x86 (`i686-w
 
 ```sh
 make -C tests
-make -C drv
+make -C drv package
 ```
 
 The host tests cover cryptographic test vectors, network scanning, association, the WPA2 four-way handshake, and rejection of replayed or corrupted frames using a simulated radio.
 
-The driver build produces these files in `drv/build/`.
+The package target creates `drv/build/HWPA98.zip` and a SHA-256 checksum. The main files are listed below.
 
 | File | Purpose |
 | --- | --- |
@@ -70,4 +76,4 @@ The detailed engineering notes are in Polish.
 
 ## License
 
-The project source code is available under the [MIT License](LICENSE).
+The project source code is available under the [MIT License](LICENSE). The original Agere firmware is distributed separately under the [vendor terms](vendor/LICENCE.agere). See [firmware provenance](vendor/README.md).

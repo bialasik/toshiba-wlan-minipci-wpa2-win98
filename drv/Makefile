@@ -47,3 +47,11 @@ build/%.exe: ../app/%.c ../app/client.c ../app/client.h $(COMMON) $(HEADERS) | b
 build/hwpa.inf: hwpa.inf | build
 	awk '{printf "%s\r\n",$$0}' $< > $@
 .PHONY: all
+
+package: all
+	$(MAKE) -C ../tools/tecra/bench build/fwram.exe build/wifilink.exe
+	$(PYTHON) ../tools/pe9x.py check-exe ../tools/tecra/bench/build/fwram.exe
+	$(PYTHON) ../tools/pe9x.py check-exe ../tools/tecra/bench/build/wifilink.exe
+	$(PYTHON) package.py
+
+.PHONY: package
