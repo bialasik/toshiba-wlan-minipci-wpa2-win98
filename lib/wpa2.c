@@ -397,3 +397,28 @@ int ccmp_open_wep(const AES *a, const u8 *hdr, const u8 wepkey[5], u8 pn[6],
     }
     return -1;
 }
+
+/* PBKDF2-HMAC-SHA1 dla WPA2. Drugi blok dostarcza ostatnie 12 bajtów. */
+int wpa_pmk(const u8 *pass, int plen, const u8 *ssid, int slen, u8 out[32])
+{
+    u8 salt[36] = {0}, u[20];
+    int i, j, block, n;
+    if (plen < 8 || plen > 63 || slen < 1 || slen > 32)
+        return -1;
+    for (i = 0; i < slen; i++)
+        salt[i] = ssid[i];
+    for (block = 1; block <= 2; block++) {
+        salt[slen + 3] = block;
+        n = block == 1 ? 20 : 12;
+        hmac_sha1(pass, plen, salt, slen + 4, u);
+        for (i = 0; i < n; i++)
+            out[i] = u[i];
+        for (j = 1; j < 4096; j++) {
+            hmac_sha1(pass, plen, u, 20, u);
+            for (i = 0; i < n; i++)
+                out[i] ^= u[i];
+        }
+        out += n;
+    }
+    return 0;
+}

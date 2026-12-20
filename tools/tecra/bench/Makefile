@@ -24,7 +24,7 @@ LDFLAGS := -nostdlib -s \
 LIBS    := -luser32 -lkernel32 -lgcc
 
 EXES    := build/pcihdr.exe build/pciw.exe build/pslist.exe build/fpart.exe build/hermt.exe \
-           build/cardrst.exe build/fwram.exe
+           build/cardrst.exe build/fwram.exe build/hwpref.exe build/wifilink.exe
 
 all: $(EXES) check
 
@@ -39,6 +39,7 @@ build/wpa2.o: $(ROOT)/lib/wpa2.c $(ROOT)/lib/wpa2.h | build
 
 build/hermt.o: $(ROOT)/lib/wpa2.h
 build/hermt.exe: build/wpa2.o
+build/wifilink.exe: LIBS += -lshell32 -lole32 -luuid
 
 build/%.exe: build/%.o build/bench.o build/crt.o
 	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)

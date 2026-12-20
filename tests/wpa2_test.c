@@ -31,6 +31,10 @@ int main(void)
     AES a;
     int n, i;
 
+    bad |= wpa_pmk((const u8 *)"password", 8, (const u8 *)"IEEE", 4, o);
+    is("PMK IEEE 802.11i", o, "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e");
+    bad |= !wpa_pmk(k, 7, d, 4, o) || !wpa_pmk(k, 64, d, 4, o) || !wpa_pmk(k, 8, d, 33, o);
+
     memset(k, 0x0b, 20);
     hmac_sha1(k, 20, (const u8 *)"Hi There", 8, o);
     is("HMAC-SHA1 RFC 2202 nr 1", o, "b617318655057264e28bc0b6fb378c8ef146be00");

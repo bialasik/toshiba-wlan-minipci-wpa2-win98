@@ -10,6 +10,7 @@ typedef unsigned int u32;
 typedef struct { u32 rk[44]; } AES;
 
 void hmac_sha1(const u8 *key, int klen, const u8 *msg, int len, u8 out[20]);
+int wpa_pmk(const u8 *pass, int plen, const u8 *ssid, int slen, u8 out[32]);
 void wpa_prf(const u8 *key, int klen, const char *label, const u8 *data, int dlen, u8 *out, int n);
 void wpa_ptk(const u8 pmk[32], const u8 *aa, const u8 *spa, const u8 *anonce, const u8 *snonce,
              u8 ptk[48]);                       /* KCK, KEK, TK po 16 bajtów */

@@ -59,6 +59,9 @@ w `C:\WIFITEST`.
 | `docs/01-sprzet.md` | co wiemy o karcie i gnieździe, źródła publiczne, pytania otwarte |
 | `docs/02-plan.md` | możliwe drogi do WPA2, architektura sterownika, etapy |
 | `docs/03-stanowisko.md` | agent, `tecractl.py`, podmiana sterownika, zawieszenia |
+| `docs/05-sterownik.md` | sterownik HWPA.SYS i program WIFI.EXE: stan, decyzje, kolejne kroki |
+| `app/` | WIFI.EXE i HWCTL.EXE, wspólna obsługa urządzenia i DHCP |
+| `drv/` | miniport NDIS 5, INF i budowanie przez `make -C drv` |
 | `tools/tecra/tecractl.py` | sterowanie agentem z Maca (protokół w nagłówku) |
 | `tools/tecra/agent/` | `TAGENT.EXE` (ta sama wersja 5 co w `tecra-xp-driver`), `make` |
 | `tools/tecra/tridev.h` | pamięć współdzielona agenta: pierścień zdarzeń i datagramy UDP |
