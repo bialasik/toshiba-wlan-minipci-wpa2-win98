@@ -138,6 +138,9 @@ void wpa_ptk(const u8 pmk[32], const u8 *aa, const u8 *spa, const u8 *anonce, co
 /* ---------- AES-128 (tablice S liczone przy pierwszym użyciu) ---------- */
 
 static u8 sb[256], si[256];
+/* Tablice rundy szyfrowania (FIPS 197, sekcja 5.2.1 połączona z 5.1.1): te[0][x] = kolumna
+ * (2·S[x], S[x], S[x], 3·S[x]), te[1..3] to jej obroty. 4 KB, liczone raz przy aes_init. */
+static u32 te[4][256];
 
 static u8 x2(u8 a) { return (u8)(a << 1 ^ (a & 0x80 ? 0x1B : 0)); }
 
@@ -167,6 +170,17 @@ static void tables(void)
     } while (p != 1);
     sb[0] = 0x63;
     si[0x63] = 0;
+    {
+        int x;
+        for (x = 0; x < 256; x++) {
+            u8 v = sb[x], v2 = x2(v);
+            u32 w = (u32)v2 << 24 | (u32)v << 16 | (u32)v << 8 | (u8)(v2 ^ v);
+            te[0][x] = w;
+            te[1][x] = w >> 8 | w << 24;
+            te[2][x] = w >> 16 | w << 16;
+            te[3][x] = w >> 24 | w << 8;
+        }
+    }
 }
 
 static u32 subw(u32 w)
@@ -200,30 +214,34 @@ static void addkey(u8 *s, const u32 *k)
         s[i] ^= (u8)(k[i / 4] >> (24 - 8 * (i & 3)));
 }
 
+static u32 ld32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
+static void st32(u8 *p, u32 v) { p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[2] = (u8)(v >> 8); p[3] = (u8)v; }
+
+/* Stan jako 4 kolumny (słowa big-endian, jak klucze rundy). Runda: podstawienie, przesunięcie
+ * wierszy i mieszanie kolumn naraz przez te[], potem klucz rundy. Ostatnia runda bez mieszania. */
 void aes_enc(const AES *a, const u8 in[16], u8 out[16])
 {
-    u8 s[16], t[16];
-    int r, i;
+    const u32 *k = a->rk;
+    u32 s0 = ld32(in) ^ k[0], s1 = ld32(in + 4) ^ k[1], s2 = ld32(in + 8) ^ k[2], s3 = ld32(in + 12) ^ k[3];
+    u32 t0, t1, t2, t3;
+    int r;
 
-    memcpy(s, in, 16);
-    addkey(s, a->rk);
-    for (r = 1; r <= 10; r++) {
-        for (i = 0; i < 16; i++)
-            t[i] = sb[s[(i + 4 * (i & 3)) & 15]];       /* podstawienie i przesunięcie wierszy */
-        for (i = 0; i < 16; i += 4) {
-            u8 *c = t + i, all = c[0] ^ c[1] ^ c[2] ^ c[3];
-            if (r == 10)
-                memcpy(s + i, c, 4);
-            else {
-                s[i]     = c[0] ^ all ^ x2(c[0] ^ c[1]);
-                s[i + 1] = c[1] ^ all ^ x2(c[1] ^ c[2]);
-                s[i + 2] = c[2] ^ all ^ x2(c[2] ^ c[3]);
-                s[i + 3] = c[3] ^ all ^ x2(c[3] ^ c[0]);
-            }
-        }
-        addkey(s, a->rk + 4 * r);
+    for (r = 1; r < 10; r++) {
+        k += 4;
+        t0 = te[0][s0 >> 24] ^ te[1][s1 >> 16 & 255] ^ te[2][s2 >> 8 & 255] ^ te[3][s3 & 255] ^ k[0];
+        t1 = te[0][s1 >> 24] ^ te[1][s2 >> 16 & 255] ^ te[2][s3 >> 8 & 255] ^ te[3][s0 & 255] ^ k[1];
+        t2 = te[0][s2 >> 24] ^ te[1][s3 >> 16 & 255] ^ te[2][s0 >> 8 & 255] ^ te[3][s1 & 255] ^ k[2];
+        t3 = te[0][s3 >> 24] ^ te[1][s0 >> 16 & 255] ^ te[2][s1 >> 8 & 255] ^ te[3][s2 & 255] ^ k[3];
+        s0 = t0; s1 = t1; s2 = t2; s3 = t3;
     }
-    memcpy(out, s, 16);
+    k += 4;
+#define LAST(a, b, c, d) ((u32)sb[(a) >> 24] << 24 | (u32)sb[(b) >> 16 & 255] << 16 | \
+                          (u32)sb[(c) >> 8 & 255] << 8 | sb[(d) & 255])
+    st32(out, LAST(s0, s1, s2, s3) ^ k[0]);
+    st32(out + 4, LAST(s1, s2, s3, s0) ^ k[1]);
+    st32(out + 8, LAST(s2, s3, s0, s1) ^ k[2]);
+    st32(out + 12, LAST(s3, s0, s1, s2) ^ k[3]);
+#undef LAST
 }
 
 void aes_dec(const AES *a, const u8 in[16], u8 out[16])

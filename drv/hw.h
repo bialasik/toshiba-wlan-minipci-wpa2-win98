@@ -26,9 +26,15 @@ int card_reset(void);
 int tune(int ch, const BYTE *ap);
 int transmit(WORD fc, const BYTE *da, const BYTE *body, int n);
 void drain(void);
+int card_isr(void);
+void card_inquire(void);
+void card_mask(void);
+void card_unmask(int allowed);
 void receive(const BYTE *desc, BYTE *body, int n);
 void ethernet(BYTE *frame, int n);
 int send_eth(const BYTE *frame, int n);
 void tick(UINT ms, UINT request, const HWPA_CONNECT *join);
 void trace(const char *msg);
+void wlan_remember(const HWPA_CONNECT *c);
+extern UINT rx_mode;
 #endif

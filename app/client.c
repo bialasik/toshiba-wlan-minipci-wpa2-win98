@@ -37,6 +37,44 @@ int request(DWORD code)
     return 1;
 }
 
+/* Zapamiętanie sieci dla sterownika (łączenie po starcie Windows): klucz klasy Net karty,
+ * w którym NTMPDriver = hwpa.sys. Zapisujemy nazwę i PMK szesnastkowo, nigdy hasła. */
+static void hexs(char *o,const BYTE *p,int n)
+{
+    static const char d[]="0123456789abcdef";
+    for (int i=0;i<n;i++) { *o++=d[p[i]>>4]; *o++=d[p[i]&15]; }
+    *o=0;
+}
+
+int remember_network(const char *ssid,int n,const BYTE *pmk)
+{
+    static const char base[]="System\\CurrentControlSet\\Services\\Class\\Net";
+    char name[16], path[96], value[80];
+    HKEY net, k;
+    DWORD len, type, i;
+    int done=0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,base,0,KEY_READ,&net)) return 0;
+    for (i=0;!done && !RegEnumKeyA(net,i,name,sizeof name);i++) {
+        wsprintfA(path,"%s\\%s",base,name);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,path,0,KEY_READ|KEY_WRITE,&k)) continue;
+        len=sizeof value-1;
+        memset(value,0,sizeof value);
+        if (!RegQueryValueExA(k,"NTMPDriver",NULL,&type,(BYTE*)value,&len) && type==REG_SZ &&
+            !lstrcmpiA(value,"hwpa.sys")) {
+            hexs(value,(const BYTE*)ssid,n);
+            done=!RegSetValueExA(k,"HwpaSsid",0,REG_SZ,(BYTE*)value,lstrlenA(value)+1);
+            if (pmk) {
+                hexs(value,pmk,32);
+                done&=!RegSetValueExA(k,"HwpaPmk",0,REG_SZ,(BYTE*)value,lstrlenA(value)+1);
+                SecureZeroMemory(value,sizeof value);
+            } else RegDeleteValueA(k,"HwpaPmk");
+        }
+        RegCloseKey(k);
+    }
+    RegCloseKey(net);
+    return done;
+}
+
 int connect_index(UINT i,const char *pass,const BYTE *pmk)
 {
     error=ERROR_INVALID_PARAMETER;
@@ -67,6 +105,7 @@ int connect_index(UINT i,const char *pass,const BYTE *pmk)
         }
     } else { error=ERROR_NOT_SUPPORTED; return 0; }
     int ok=request(HWPA_IOC_CONNECT);
+    if (ok) remember_network(b->ssid,b->ssid_len,(join.flags&HWPA_CF_OPEN) ? NULL : join.pmk);
     SecureZeroMemory(&join,sizeof join);
     return ok;
 }
@@ -156,4 +195,99 @@ DWORD ip_info(char text[128])
 {
     text[0]=0;
     return adapter_info(text,0);
+}
+
+/* Zasilanie karty z poziomu Windows: urządzenie PnP włączane i wyłączane przez CFGMGR32.
+ * Przy starcie Windows karta ma zostać wyłączona (TCP/IP nie czeka wtedy na DHCP przez
+ * Wi-Fi), więc w profilu sprzętowym trzymamy stale CSConfigFlags = 1, tak jak Menedżer
+ * urządzeń po „Wyłącz w tym profilu”. Przy włączaniu zdejmujemy flagę tylko na czas
+ * CM_Enable_DevNode: nawet po awarii programu kolejny start zastanie kartę wyłączoną. */
+#define WIFI_DEV "PCMCIA\\TOSHIBA-WIRELESS_LAN_CARD-E5D7\\0"
+typedef DWORD (WINAPI *CM_LOCATE)(DWORD *,const char *,DWORD);
+typedef DWORD (WINAPI *CM_ONOFF)(DWORD,DWORD);
+typedef DWORD (WINAPI *CM_STATUS)(DWORD *,DWORD *,DWORD,DWORD);
+static CM_LOCATE cm_locate;
+static CM_ONOFF cm_disable, cm_enable;
+static CM_STATUS cm_status;
+DWORD wifi_state, wifi_problem, wifi_steps;
+
+static int devnode(DWORD *dn)
+{
+    if (!cm_locate) {
+        HMODULE m=LoadLibraryA("CFGMGR32.DLL");
+        if (!m) return 0;
+        cm_disable=(CM_ONOFF)GetProcAddress(m,"CM_Disable_DevNode");
+        cm_enable=(CM_ONOFF)GetProcAddress(m,"CM_Enable_DevNode");
+        cm_status=(CM_STATUS)GetProcAddress(m,"CM_Get_DevNode_Status");
+        if (!cm_disable || !cm_enable || !cm_status) return 0;
+        cm_locate=(CM_LOCATE)GetProcAddress(m,"CM_Locate_DevNodeA");
+        if (!cm_locate) return 0;
+    }
+    return !cm_locate(dn,WIFI_DEV,0);
+}
+
+static DWORD boot_flag(DWORD value)
+{
+    char profile[8]="0001", path[128];
+    DWORD len=sizeof profile-1, type, rc;
+    HKEY k;
+    if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE,"System\\CurrentControlSet\\control\\IDConfigDB",0,
+                       KEY_READ,&k)) {
+        if (RegQueryValueExA(k,"CurrentConfig",NULL,&type,(BYTE*)profile,&len) ||
+            type!=REG_SZ || len<2 || len>5) lstrcpyA(profile,"0001");
+        profile[sizeof profile-1]=0;
+        RegCloseKey(k);
+    }
+    wsprintfA(path,"Config\\%s\\Enum\\" WIFI_DEV,profile);
+    if ((rc=RegCreateKeyA(HKEY_LOCAL_MACHINE,path,&k))) return rc;
+    rc=RegSetValueExA(k,"CSConfigFlags",0,REG_BINARY,(const BYTE*)&value,sizeof value);
+    RegCloseKey(k);
+    return rc;
+}
+
+int wifi_powered(void)
+{
+    DWORD dn, st=0, problem=0;
+    if (!devnode(&dn)) return -1;
+    if (cm_status(&st,&problem,dn,0)) return -1;
+    wifi_state=st;
+    wifi_problem=problem;
+    return (st&0x400) ? 0 : (st&0x8) ? 1 : 0;   /* DN_HAS_PROBLEM, DN_STARTED */
+}
+
+DWORD wifi_power(int on)
+{
+    DWORD dn, rc;
+    if (!devnode(&dn)) return ERROR_DEV_NOT_EXIST;
+    if (dev!=INVALID_HANDLE_VALUE) {
+        if (!on && request(HWPA_IOC_STATUS) && status.state>HWPA_ST_IDLE &&
+            request(HWPA_IOC_DISCONNECT)) Sleep(300);
+        if (dev!=INVALID_HANDLE_VALUE) CloseHandle(dev);
+        dev=INVALID_HANDLE_VALUE;
+    }
+    if (!on) {
+        rc=cm_disable(dn,0);
+        DWORD flag=boot_flag(1);
+        return rc ? 0x10000|rc : flag;
+    }
+    /* Po starcie Windows z CSConfigFlags = 1 urządzenie nie ma jeszcze przydzielonych zasobów:
+     * pierwsze CM_Enable_DevNode ładuje sterownik, ale go nie uruchamia (brak DN_STARTED).
+     * CM_Setup_DevNode i reenumeracja mostka nie pomagają; na sprzęcie urządzenie rusza po
+     * ponownym wyłączeniu i włączeniu, ale dopiero kilkanaście sekund po pierwszej próbie.
+     * Dlatego ponawiamy co 3 s, najwyżej 8 razy. wifi_steps = liczba wywołań CM_Enable. */
+    boot_flag(0);
+    wifi_steps=1;
+    rc=cm_enable(dn,0);
+    for (int i=0;!rc && i<20 && wifi_powered()<=0;i++) Sleep(100);
+    while (!rc && wifi_powered()<=0 && wifi_steps<=8) {
+        wifi_steps++;
+        cm_disable(dn,0);
+        rc=cm_enable(dn,0);
+        for (int i=0;!rc && i<30 && wifi_powered()<=0;i++) Sleep(100);
+    }
+    DWORD flag=boot_flag(1);
+    if (rc) return 0x10000|rc;
+    for (int i=0;i<50 && !request(HWPA_IOC_STATUS);i++) Sleep(100);
+    if (dev==INVALID_HANDLE_VALUE) return error ? error : ERROR_NOT_READY;
+    return flag;
 }

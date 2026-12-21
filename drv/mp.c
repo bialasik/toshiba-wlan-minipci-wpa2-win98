@@ -6,6 +6,8 @@ _Static_assert(sizeof(HWPA_BSS)==52 && sizeof(HWPA_CONNECT)==108,"HWPA ABI");
 
 static NDIS_HANDLE wrapper, adapter, device, packets, buffers;
 static NDIS_MINIPORT_TIMER timer;
+static NDIS_MINIPORT_INTERRUPT intr;
+static UINT irq_vector, irq_level, irq_latched, irq_shared, irq_found, irq_ok, media_up;
 static NDIS_PACKET *packet;
 static NDIS_BUFFER *buffer;
 static BYTE rx[1514], tx[1514], multicast[32*6];
@@ -15,11 +17,21 @@ static volatile UINT ready, pending;
 static HWPA_CONNECT join;
 static HWPA_STATUS snapshot;
 static HWPA_LIST results;
-static char logbuf[2048];
+static char logbuf[32768];
 static UINT end;
 
+/* Wpis dziennika z czasem w ms od startu systemu: "[12345] tekst". */
 void trace(const char *msg)
 {
+    char t[12];
+    ULONG ms;
+    int k=0;
+    NdisGetSystemUpTime(&ms);
+    do t[k++]=(char)('0'+ms%10); while ((ms/=10) && k<10);
+    logbuf[end++%sizeof logbuf]='[';
+    while (k) logbuf[end++%sizeof logbuf]=t[--k];
+    logbuf[end++%sizeof logbuf]=']';
+    logbuf[end++%sizeof logbuf]=' ';
     while (*msg) logbuf[end++%sizeof logbuf]=*msg++;
     logbuf[end++%sizeof logbuf]='\r';
     logbuf[end++%sizeof logbuf]='\n';
@@ -65,10 +77,38 @@ static NTSTATUS NTAPI dispatch(PVOID dev, IRP *irp)
     return result;
 }
 
+/* Stan nośnika dla TCP/IP: zgłaszany przy każdej zmianie, skądkolwiek przyszła (timer albo
+ * odbiór w DPC, np. koniec uzgadniania kluczy). */
+static void media(void)
+{
+    UINT up=st.state==HWPA_ST_RUN;
+    if (up==media_up) return;
+    media_up=up;
+    NdisMIndicateStatus(adapter,up ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT,NULL,0);
+    NdisMIndicateStatusComplete(adapter);
+}
+
+static void NTAPI isr(BOOLEAN *recognized,BOOLEAN *queue,PVOID ctx)
+{
+    (void)ctx;
+    *recognized=*queue=ready && card_isr();
+}
+
+static void NTAPI handle_interrupt(PVOID ctx)
+{
+    (void)ctx;
+    if (!ready) return;
+    if (st.state>=HWPA_ST_SCAN) drain();
+    card_unmask(irq_ok);
+    media();
+}
+
+static void NTAPI disable_interrupt(PVOID ctx) { (void)ctx; card_mask(); }
+static void NTAPI enable_interrupt(PVOID ctx) { (void)ctx; if (ready) card_unmask(irq_ok); }
+
 static void NTAPI poll(PVOID a,PVOID ctx,PVOID b,PVOID c)
 {
     UINT ms, cmd=__atomic_load_n(&pending,__ATOMIC_ACQUIRE);
-    int was=st.state==HWPA_ST_RUN;
     (void)a; (void)b; (void)c; (void)ctx;
     if (!ready) return;
     if (cmd==1) cmd=0;
@@ -80,10 +120,8 @@ static void NTAPI poll(PVOID a,PVOID ctx,PVOID b,PVOID c)
         memset(&join,0,sizeof join);
         __atomic_store_n(&pending,0,__ATOMIC_RELEASE);
     }
-    if (was!=(st.state==HWPA_ST_RUN)) {
-        NdisMIndicateStatus(adapter,was ? NDIS_STATUS_MEDIA_DISCONNECT : NDIS_STATUS_MEDIA_CONNECT,NULL,0);
-        NdisMIndicateStatusComplete(adapter);
-    }
+    card_unmask(irq_ok);
+    media();
 }
 
 void ethernet(BYTE *frame,int n)
@@ -246,7 +284,10 @@ static void NTAPI halt(PVOID ctx)
     BOOLEAN cancelled;
     (void)ctx;
     ready=0;
+    card_mask();
     NdisMCancelTimer(&timer,&cancelled);
+    if (irq_ok) NdisMDeregisterInterrupt(&intr);
+    irq_ok=0;
     tick(0,HWPA_IOC_DISCONNECT,NULL);
     memset(&join,0,sizeof join);
     cleanup();
@@ -258,6 +299,69 @@ static NDIS_STATUS NTAPI reset(BOOLEAN *address,PVOID ctx)
     *address=FALSE;
     __sync_bool_compare_and_swap(&pending,0,HWPA_IOC_DISCONNECT);
     return 0;
+}
+
+/* Zapamiętana sieć z klucza karty: HwpaSsid (nazwa szesnastkowo) i HwpaPmk (64 cyfry hex;
+ * brak = sieć otwarta). Zapisuje je WIFI.EXE / HWCTL.EXE po udanym połączeniu. */
+static int hexval(WCHAR c)
+{
+    return c>='0' && c<='9' ? c-'0' : (c|32)>='a' && (c|32)<='f' ? (c|32)-'a'+10 : -1;
+}
+
+static int read_hex(NDIS_HANDLE cfg,const WCHAR *key,UINT keybytes,BYTE *out,UINT max)
+{
+    NDIS_STRING k={(USHORT)(keybytes-2),(USHORT)keybytes,(WCHAR*)key};
+    NDIS_CONFIGURATION_PARAMETER *v;
+    NDIS_STATUS s;
+    NdisReadConfiguration(&s,&v,cfg,&k,NdisParameterString);
+    if (s || v->ParameterType!=NdisParameterString) return -1;
+    UINT n=v->ParameterData.StringData.Length/2;
+    const WCHAR *w=v->ParameterData.StringData.Buffer;
+    if (n%2 || n/2>max) return -1;
+    for (UINT i=0;i<n;i+=2) {
+        int hi=hexval(w[i]), lo=hexval(w[i+1]);
+        if (hi<0 || lo<0) return -1;
+        out[i/2]=(BYTE)(hi*16+lo);
+    }
+    return (int)(n/2);
+}
+
+static void remembered(PVOID wcc)
+{
+    static const WCHAR kssid[]=L"HwpaSsid", kpmk[]=L"HwpaPmk";
+    HWPA_CONNECT c;
+    NDIS_HANDLE cfg;
+    NDIS_STATUS s;
+    int n;
+    memset(&c,0,sizeof c);
+    NdisOpenConfiguration(&s,&cfg,wcc);
+    if (s) return;
+    n=read_hex(cfg,kssid,sizeof kssid,(BYTE*)c.ssid,32);
+    if (n>0) {
+        c.ssid_len=(BYTE)n;
+        if (read_hex(cfg,kpmk,sizeof kpmk,c.pmk,32)!=32) c.flags=HWPA_CF_OPEN;
+        wlan_remember(&c);
+        trace(c.flags ? "remembered open network" : "remembered WPA2 network");
+    }
+    NdisCloseConfiguration(cfg);
+}
+
+/* HwpaRxMode (diagnostyka odbioru ramek grupowych AP): bit 0 = tryb promiscuous także po
+ * połączeniu, bit 1 = bez adresu WDS (FC08). Czytane przy każdej inicjalizacji karty. */
+static void read_rx_mode(PVOID wcc)
+{
+    NDIS_STRING key=NDIS_STR(L"HwpaRxMode");
+    NDIS_CONFIGURATION_PARAMETER *v;
+    NDIS_HANDLE cfg;
+    NDIS_STATUS s;
+    rx_mode=0;
+    NdisOpenConfiguration(&s,&cfg,wcc);
+    if (s) return;
+    NdisReadConfiguration(&s,&v,cfg,&key,NdisParameterInteger);
+    if (!s && v->ParameterType==NdisParameterInteger) rx_mode=v->ParameterData.IntegerData&3;
+    NdisCloseConfiguration(cfg);
+    trace(rx_mode==0 ? "rx mode 0" : rx_mode==1 ? "rx mode 1 (promisc)" :
+          rx_mode==2 ? "rx mode 2 (bez WDS)" : "rx mode 3 (promisc, bez WDS)");
 }
 
 static void diagnostic(PVOID wcc,UINT code)
@@ -283,6 +387,7 @@ static NDIS_STATUS NTAPI init(NDIS_STATUS *err,UINT *idx,UINT *media,UINT count,
     PVOID dev;
     (void)err;
     diagnostic(wcc,201);
+    trace("init: wejscie");
     if (adapter) { diagnostic(wcc,211); return NDIS_STATUS_FAILURE; }
     for (*idx=0;*idx<count;(*idx)++) if (media[*idx]==NdisMedium802_3) break;
     if (*idx==count) { diagnostic(wcc,212); return NDIS_STATUS_UNSUPPORTED_MEDIA; }
@@ -297,6 +402,13 @@ static NDIS_STATUS NTAPI init(NDIS_STATUS *err,UINT *idx,UINT *media,UINT count,
         CM_PARTIAL_RESOURCE_DESCRIPTOR *r=res.list.PartialDescriptors+i;
         if (r->Type==CmResourceTypePort && r->u.Port.Length>=64 && !r->u.Port.StartHigh &&
             r->u.Port.StartLow<=0xffc0 && !(r->u.Port.StartLow&63)) port=r->u.Port.StartLow;
+        if (r->Type==CmResourceTypeInterrupt && !irq_found) {
+            irq_found=1;
+            irq_level=r->u.Interrupt.Level;
+            irq_vector=r->u.Interrupt.Vector;
+            irq_latched=r->Flags&CM_RESOURCE_INTERRUPT_LATCHED;
+            irq_shared=r->ShareDisposition==CmResourceShareShared;
+        }
     }
     if (port<0x100) return NDIS_STATUS_ADAPTER_NOT_FOUND;
 #ifdef HWPA_PROBE
@@ -305,7 +417,7 @@ static NDIS_STATUS NTAPI init(NDIS_STATUS *err,UINT *idx,UINT *media,UINT count,
     return NDIS_STATUS_ADAPTER_NOT_FOUND;
 #endif
     adapter=mh;
-    pending=end=filter=multi_len=options=0;
+    pending=end=filter=multi_len=options=media_up=irq_ok=0;
     lookahead=1500;
     memset(&st,0,sizeof st);
     memset(&nets,0,sizeof nets);
@@ -326,13 +438,28 @@ static NDIS_STATUS NTAPI init(NDIS_STATUS *err,UINT *idx,UINT *media,UINT count,
     s=NdisMRegisterDevice(wrapper,&name,&link,table,&dev,&device);
     if (s) goto fail;
     diagnostic(wcc,103);
+    trace("init: start karty");
+    read_rx_mode(wcc);
     st.fw_error=card_start((WORD)(UINT)ports);
+    trace(st.fw_error ? "init: karta bez firmware" : "init: firmware gotowy");
     diagnostic(wcc,st.fw_error);
     if (st.fw_error==5) { s=NDIS_STATUS_ADAPTER_NOT_FOUND; goto fail; }
     st.state=st.fw_error ? HWPA_ST_NOFW : HWPA_ST_IDLE;
+    /* Przy starcie Windows bez łączenia (prośba użytkownika): zapamiętana sieć z rejestru
+     * nie jest używana. remembered() zostaje na wypadek opcji w przyszłości. */
+    (void)remembered;
     trace(st.state ? "IDLE" : "NOFW");
     snapshot=st;
     results=nets;
+    if (irq_found && !st.fw_error) {
+        card_mask();
+        s=NdisMRegisterInterrupt(&intr,mh,irq_vector,irq_level,TRUE,(BOOLEAN)irq_shared,
+                                 irq_latched ? NdisInterruptLatched : NdisInterruptLevelSensitive);
+        irq_ok=!s;
+        diagnostic(wcc,irq_ok ? 0x20000u | irq_level | irq_latched << 8 | irq_shared << 9
+                              : 0x30000u | irq_level);
+        trace(irq_ok ? "IRQ on" : "IRQ refused, polling only");
+    } else trace("no IRQ resource, polling only");
     NdisMInitializeTimer(&timer,mh,poll,&st);
     ready=1;
     NdisMSetPeriodicTimer(&timer,20);
@@ -355,6 +482,10 @@ NTSTATUS NTAPI DriverEntry(PVOID driver,PVOID path)
     c.QueryInformationHandler=query;
     c.SetInformationHandler=set;
     c.SendHandler=send;
+    c.ISRHandler=isr;
+    c.HandleInterruptHandler=handle_interrupt;
+    c.DisableInterruptHandler=disable_interrupt;
+    c.EnableInterruptHandler=enable_interrupt;
     c.ReturnPacketHandler=returned;
     NdisInitializeWrapper(&wrapper,driver,path,NULL);
     NDIS_STATUS s=NdisMRegisterMiniport(wrapper,&c,sizeof c);

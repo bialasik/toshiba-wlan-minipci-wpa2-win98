@@ -23,6 +23,14 @@ void WinMainCRTStartup(void)
     char *args=bench_args(), *file=next_arg(&args), *op=next_arg(&args);
     char line[512];
     if (!file || !op || bench_open(file)) ExitProcess(2);
+    if (!lstrcmpA(op,"on") || !lstrcmpA(op,"off") || !lstrcmpA(op,"power")) {
+        DWORD t=GetTickCount(), rc=*op=='p' ? 0 : wifi_power(op[1]=='n');
+        int pw=wifi_powered();
+        out("power=%d rc=%lx ms=%lu state=%08lx problem=%lu steps=%lu\r\n",pw,rc,
+            GetTickCount()-t,wifi_state,wifi_problem,wifi_steps);
+        error=rc;
+        finish(rc ? 5 : 0);
+    }
     if (!request(HWPA_IOC_STATUS)) finish(3);
     if (!lstrcmpA(op,"status")) show();
     else if (!lstrcmpA(op,"ip") || !lstrcmpA(op,"renew") || !lstrcmpA(op,"rebind")) {

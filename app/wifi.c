@@ -1,9 +1,9 @@
 #include "client.h"
 
-enum { SCAN=101, LIST, PASS, JOIN, LEAVE, STATE, INFO, DHCP };
+enum { SCAN=101, LIST, PASS, JOIN, LEAVE, STATE, INFO, DHCP, POWER };
 static HWND win;
 static UINT scans, old_count=~0u;
-static int joining, test_ticks, renewing;
+static int joining, test_ticks, renewing, switching, powered;
 static UINT last_state;
 
 static HWND item(int id) { return GetDlgItem(win,id); }
@@ -21,13 +21,48 @@ static DWORD WINAPI dhcp(void *arg)
     return 0;
 }
 
+/* Włączanie trwa kilka sekund (CFGMGR32 ładuje sterownik i firmware), więc w osobnym wątku. */
+static DWORD WINAPI power_thread(void *arg)
+{
+    PostMessageA(win,WM_APP+1,wifi_power(arg!=NULL),0);
+    return 0;
+}
+
+static void switch_power(int on)
+{
+    DWORD tid;
+    HANDLE thread;
+    if (switching) return;
+    SetWindowTextA(item(STATE),on ? "Włączanie karty Wi-Fi (pierwsze po starcie Windows trwa do 30 s)..." : "Wyłączanie karty Wi-Fi...");
+    SetWindowTextA(item(INFO),"");
+    SetWindowTextA(item(DHCP),"");
+    switching=1;
+    EnableWindow(item(POWER),FALSE);
+    thread=CreateThread(NULL,0,power_thread,on ? (void*)1 : NULL,0,&tid);
+    if (thread) CloseHandle(thread);
+    else PostMessageA(win,WM_APP+1,GetLastError(),0);
+}
+
 static void refresh(void)
 {
     char line[512];
-    int ok=request(HWPA_IOC_STATUS) && request(HWPA_IOC_LIST);
-    if (!ok) {
-        wsprintfA(line,"Brak dostępu do HWPA.SYS (błąd %lu).",error);
+    int ok=0;
+    if (!switching) {
+        powered=wifi_powered();
+        ok=powered>0 && request(HWPA_IOC_STATUS) && request(HWPA_IOC_LIST);
+        SetWindowTextA(item(POWER),powered>0 ? "Wyłącz &Wi-Fi" : "Włącz &Wi-Fi");
+        EnableWindow(item(POWER),powered>=0 && !renewing);
+    }
+    if (switching) ;
+    else if (!ok) {
+        if (powered==0) lstrcpyA(line,"Karta Wi-Fi jest wyłączona. Kliknij „Włącz Wi-Fi”.");
+        else if (powered<0) lstrcpyA(line,"Windows nie widzi karty Wi-Fi (CFGMGR32).");
+        else wsprintfA(line,"Brak dostępu do HWPA.SYS (błąd %lu).",error);
         SetWindowTextA(item(STATE),line);
+        SetWindowTextA(item(INFO),"");
+        if (old_count) SendMessageA(item(LIST),LB_RESETCONTENT,0,0);
+        old_count=0;
+        last_state=~0u;
     } else {
         describe(line);
         SetWindowTextA(item(STATE),line);
@@ -78,7 +113,8 @@ static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
     switch (msg) {
     case WM_CREATE:
         win=h;
-        control(0,"STATIC","Dostępne sieci   (* nieobsługiwane)",0,12,15,320,18);
+        control(0,"STATIC","Dostępne sieci   (* nieobsługiwane)",0,12,15,280,18);
+        control(POWER,"BUTTON","Włącz &Wi-Fi",WS_TABSTOP,298,8,127,26);
         control(SCAN,"BUTTON","&Szukaj sieci",WS_TABSTOP,430,8,127,26);
         control(LIST,"LISTBOX","",WS_TABSTOP|LBS_NOTIFY|WS_BORDER|WS_VSCROLL|LBS_NOINTEGRALHEIGHT,12,42,545,157);
         control(0,"STATIC","&Hasło WPA2",0,12,216,76,18);
@@ -103,6 +139,16 @@ static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
             ExitProcess(ok ? 0 : 7);
         }
         return 0;
+    case WM_APP+1:
+        switching=0;
+        old_count=~0u;
+        last_state=~0u;
+        refresh();
+        if (wp) {
+            wsprintfA(line,"Nie udało się przełączyć karty Wi-Fi (błąd %lx).",(DWORD)wp);
+            MessageBoxA(h,line,"Wi-Fi",MB_ICONWARNING);
+        }
+        return 0;
     case WM_APP:
         renewing=0;
         if (status.state!=HWPA_ST_RUN) return 0;
@@ -117,6 +163,10 @@ static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
             return 0;
         }
         if (HIWORD(wp)!=BN_CLICKED) break;
+        if (LOWORD(wp)==POWER) {
+            switch_power(powered<=0);
+            return 0;
+        }
         if (LOWORD(wp)==JOIN) {
             char pass[65];
             GetWindowTextA(item(PASS),pass,sizeof pass);
@@ -133,6 +183,12 @@ static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
         } else break;
         wsprintfA(line,"Błąd %lu. Dla WPA2 wpisz hasło o długości od 8 do 63 bajtów.",error);
         MessageBoxA(h,line,"Wi-Fi",MB_ICONWARNING);
+        return 0;
+    case WM_CLOSE:
+        if (switching) return 0;          /* poczekaj na koniec włączania */
+        ShowWindow(h,SW_HIDE);
+        if (!test_ticks && wifi_powered()>0) wifi_power(0);
+        DestroyWindow(h);
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }

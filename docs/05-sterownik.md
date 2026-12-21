@@ -91,11 +91,16 @@ Po każdym resecie sprzętowym wraca firmware flash. Przy inicjalizacji miniport
 łatkę g razem z firmware 9.48 do RAM, sprawdza odczyt zwrotny, wersję, MAC i kanały.
 Z aktywnym miniportem nie uruchamiać narzędzi piszących bezpośrednio do portów karty.
 
-WIFI.EXE pokazuje listę po naciśnięciu „Szukaj sieci”. Wybierz sieć, podaj hasło dla WPA2
+Karta jest wyłączona przy starcie Windows. WIFI.EXE włącza ją przyciskiem „Włącz Wi-Fi”,
+a „Wyłącz Wi-Fi” albo zamknięcie programu wyłącza ją z powrotem. WIFI.EXE pokazuje listę
+po naciśnięciu „Szukaj sieci”. Wybierz sieć, podaj hasło dla WPA2
 i naciśnij „Połącz”. Ponowne szukanie wymaga rozłączenia. Gwiazdka oznacza nieobsługiwaną sieć.
 HWCTL.EXE zapisuje wyniki w CP1250 do pliku. Przykłady z katalogu C:\WIFITEST (ścieżki bez spacji)
 
 ```
+HWCTL.EXE ON.TXT on
+HWCTL.EXE OFF.TXT off
+HWCTL.EXE PWR.TXT power
 HWCTL.EXE STATUS.TXT status
 HWCTL.EXE SCAN.TXT scan
 HWCTL.EXE LIST.TXT list
@@ -115,8 +120,99 @@ Programy nie zapamiętują klucza. API v2 przekazuje losowy SNonce z CryptoAPI r
 Odnowienie DHCP dotyczy tylko interfejsu o MAC karty Wi-Fi. Kod 50 oznacza brak obsługi,
 wtedy można wybrać kartę Wi-Fi w WINIPCFG.
 
-Wersja próbna obsługuje odbiór timerem 20 ms i czeka na ALLOC dla każdej ramki.
-Nie ma jeszcze obsługi IRQ, puli TX ani automatycznego ponownego łączenia.
+Build 3 odbierał tylko timerem co 20 ms. Plik 2 MB pobierał się 15 minut (ok. 2 KB/s):
+karta mieści kilka odebranych ramek, a przy pobieraniu przychodzą co ok. 1 ms. Reszta ginęła,
+a TCP czekał na powtórki z coraz dłuższymi przerwami (prawdopodobne wyjaśnienie).
+Build 4 (21.12.2026, SHA-256 627f69d7adf35f00) odbiera na przerwaniu karty. ISR tylko
+maskuje INTEN, a HandleInterrupt (DPC) odbiera ramki i przywraca maskę RX|TX|TXEXC|INFO.
+ALLOC jest poza maską, bo odbiera go transmit(). Timer 20 ms zostaje jako zapas. Bufor nadawczy
+zamawiany jest zaraz po nadaniu (spare/alloc_pending w card.c), więc kolejna ramka zwykle
+nie czeka. HwpaLog 0x2xxxx = przerwanie przyjęte (bity 0-7 poziom, bit 8 zbocze, bit 9 współdzielone),
+0x3xxxx = odmowa (wtedy tylko odpytywanie). Na Tecrze: dziennik „IRQ on”, skan 2,5 s, 11 AP.
+Build 5 dodał śledzenie pierwszych 40 ramek danych po RUN (powód odrzucenia) i zapytania
+o liczniki (INQUIRE 0xF100) co 10 s. Build 6 odbiera partiami: najpierw do 8 ramek trafia do
+pierścienia i dostaje potwierdzenie, potem idzie ich obróbka. AES liczy na tablicach (wyniki
+testów bez zmian), a dziennik ma znaczniki „[ms]” od startu systemu. Sterownik nie łączy się
+sam po starcie Windows: kod zapamiętywania sieci (HwpaSsid/HwpaPmk) jest, ale wyłączony.
+Pomiar prędkości po zmianach: do zrobienia, na hotspocie iPhone'a.
+
+Wolny start Windows (pewne, pomiar na build 6, 21.12.2026). Inicjalizacja sterownika trwa
+0,26 s, ale TCP/IP próbuje DHCP przez Wi-Fi od 14,9 do 32 s po starcie systemu (6 ramek
+„tx: nie RUN” w dzienniku), a agent łączy się ok. 36 s po starcie Windows. Tak samo było ze
+sterownikiem Toshiby. Rozwiązanie: karta jest wyłączona w profilu sprzętowym, czyli
+`CSConfigFlags` = 01 00 00 00 w `HKLM\Config\<CurrentConfig>\Enum\PCMCIA\
+TOSHIBA-WIRELESS_LAN_CARD-E5D7\0`, tak jak po „Wyłącz w tym profilu” w Menedżerze urządzeń.
+Programy włączają ją przez CFGMGR32 (`wifi_power` w `app/client.c`). Flaga jest zdejmowana
+tylko na czas CM_Enable_DevNode, więc po awarii programu karta i tak będzie wyłączona przy
+kolejnym starcie. Wynik: agent odpowiada 32–34 s po restarcie zamiast ok. 50 s, czyli 19–20 s
+po starcie Windows zamiast ok. 36 s.
+
+Włączanie po starcie (pewne, 3 restarty na sprzęcie). Po starcie z tą flagą urządzenie ma stan
+0x08000620 z problemem 22 i bez przydzielonych zasobów. Pierwsze CM_Enable_DevNode ładuje
+sterownik, ale go nie uruchamia (stan 0x19006aa6, brak DN_STARTED 0x8). Nie pomagają ani
+CM_Setup_DevNode(READY), ani reenumeracja mostka. Urządzenie rusza po ponownym wyłączeniu
+i włączeniu, ale dopiero kilkanaście sekund po pierwszej próbie. Dlatego `wifi_power`
+ponawia wyłączenie i włączenie co 3 s, najwyżej 8 razy. Pierwsze włączenie po starcie
+trwało 17 s (6 prób), kolejne 2,7 s, a wyłączenie 0,4 s. Przyczyna opóźnienia jest nieznana
+(prawdopodobnie przydział zasobów przez configmg w tle).
+Hotspot iPhone'a: połączenie przestaje przenosić dane po 10–30 s (21.12.2026, build 6–10).
+Pomiar na build 6: 2 MB pobierało się stałe 66–80 KB/s (ok. 35 razy szybciej niż build 3),
+ale po 27 s i 1,92 MB dane przestały przychodzić. Build 8 (śledzenie ramek zarządzających,
+EAPOL i liczniki co 10 s) przy pingu do 172.20.10.1 pokazał, że po 9–13 odpowiedziach licznik
+ramek danych od iPhone'a do nas (liczony przed filtrami) stoi, a beacony dalej przychodzą.
+Nie ma deauth, disassoc ani EAPOL, a nasze ramki iPhone potwierdza. Odblokowany iPhone daje
+ten sam wynik (pewne). Prawdopodobna przyczyna: zgłaszamy 6, 12 i 24 Mb/s, bo bez nich iPhone
+odrzuca asocjację kodem 18 (build 9 z samym 1–11 Mb/s: odmowa, pewne). Po rozgrzaniu
+sterowania prędkością iPhone nadaje więc do nas OFDM, którego Hermes nie odbiera, a ACK na
+nasze ramki idą w CCK. Do sprawdzenia podsłuchem. Sieć domowa (podstawowe 1–11 Mb/s) działała
+w tym czasie bez tego objawu. Build 10 ma z powrotem pełną listę prędkości i śledzenie z build 8.
+Build 11 (21.12.2026, SHA-256 8aeb9042e6cda5b0) wyklucza inne przyczyny po naszej stronie:
+bit TIM dla naszego AID (17) w beaconach iPhone'a jest 0 przez cały czas martwego połączenia
+(raz na jeden beacon 1), więc iPhone nie trzyma dla nas ramek i nie uważa, że śpimy (pewne).
+Numer sekwencji w nagłówku TX był zawsze 0, teraz rośnie; nic to nie zmieniło (17 zamiast 13
+odpowiedzi na ping). RSN nie zgłasza ochrony ramek zarządzających (802.11w). Licznik ramek
+od AP do nas liczony jest przed filtrami sterownika, a beacony dochodzą ok. 10/s, więc odbiór
+karty działa. Lista prędkości w asocjacji to już minimum przyjmowane przez iPhone (1–11 Mb/s
+plus podstawowe 6, 12 i 24). Zostaje strona iPhone'a: OFDM do nas albo jego własna polityka.
+Dziennik ma teraz 32 KB, a wpisy „tim” i „aid” pokazują stan oszczędzania energii.
+
+Przyczyna zatrzymań na hotspocie iPhone'a (21.12.2026, build 14–15, pewne na sprzęcie):
+karta nie odbiera **żadnej ramki grupowej iPhone'a** (broadcast/multicast), w tym jego zapytań
+ARP o adres Tecry. Gdy wpis ARP Tecry w iPhonie wygasa, iPhone pyta o nią rozgłoszeniowo,
+nie dostaje odpowiedzi i przestaje wysyłać do nas dane. Połączenie radiowe, szyfrowanie
+i nadawanie działają przez cały czas.
+- Build 14 loguje każdą ramkę od AP i skoki numeru sekwencji beaconów. iPhone nadaje stale
+  2–3 ramki/s poza beaconami, a do sterownika docierają tylko ramki unicast do nas (57 z 57).
+  W czasie zatrzymania iPhone nadaje tyle samo, a my nie dostajemy nic.
+- `ARP -d 172.20.10.1` na Tecrze (Windows wysyła wtedy własne zapytanie ARP, z którego iPhone
+  uczy się adresu) przywraca pingi (10 z 10, potem 4 z 4, i znowu zatrzymanie).
+- Zapytanie ARP z Tecry co ok. 2 s (ARP -d przed co drugim pingiem): 54 z 60 pingów przez minutę.
+- Build 15, przełącznik `HwpaRxMode` w kluczu karty (bit 0 tryb promiscuous po połączeniu,
+  bit 1 bez adresu WDS FC08, czytany przy włączeniu karty): w trybie promiscuous karta oddaje
+  nawet ramki unicast obcych stacji, a ramek grupowych iPhone'a dalej nie ma. Filtr firmware
+  nie jest więc przyczyną. Bez adresu WDS połączenie też działa.
+- Ramki grupowe sąsiedniej sieci (podstawowe 1 Mb/s) karta odbiera, więc najpewniej iPhone
+  nadaje grupowe w OFDM (6/12/24 Mb/s ma jako podstawowe), czego Hermes 802.11b nie dekoduje.
+  Do potwierdzenia podsłuchem. Pierwsze ramki unicast od iPhone'a (DHCP, ARP) też przychodzą
+  dopiero jako powtórki (bit Retry), więc pierwsza próba najpewniej szła w OFDM.
+- Ponowna asocjacja (build 12) nie pomaga, bo po niej iPhone dalej nie zna adresu IP→MAC;
+  usunięta w build 14.
+Wniosek: potrzebne jest podtrzymanie wpisu ARP w AP, bo odpowiedzieć na jego zapytania nie
+możemy.
+
+Build 16 (21.12.2026, SHA-256 581ef5539b179e99) podtrzymuje ARP: sterownik pamięta ostatnie
+zapytanie ARP Windows (z naszego MAC, z niezerowym IP nadawcy, nie o własny adres) i wysyła
+je ponownie co 2 s, dopóki trwa połączenie (`keep_arp` w `drv/wlan.c`, test w
+`tests/wlan_test.c`). Wynik na hotspocie iPhone'a (pewne): 88 z 90 pingów (pierwszy ginie
+przy rozwiązywaniu ARP), a plik 2 MB pobrał się w całości w 34,7 s, średnio 60 KB/s, stale
+52–82 KB/s, bez zatrzymań. Licznik „a” w wierszu „lic” pokazuje liczbę ponowionych zapytań.
+Szybkość ogranicza teraz najpewniej okno odbioru TCP Windows 98 (8760 B) przy RTT sieci
+komórkowej. Zmiana `DefaultRcvWindow` w rejestrze to osobna decyzja użytkownika.
+Win98 po utracie bramy Wi-Fi przełącza domyślną trasę na Ethernet (dead gateway detection),
+stąd HTTPGET z kodem 6. Przy oknie odbioru TCP 8760 B (domyślne w Win98) i RTT ok. 120 ms
+przez sieć komórkową pułap to ok. 70 KB/s, więc szybkość ogranicza teraz raczej TCP niż sterownik.
+
+Nie ma jeszcze automatycznego ponownego łączenia.
 Polecenia zmiany stanu są asynchroniczne. Dziennik IOCTL zawiera przejścia stanów.
 HwpaLog w kluczu karty oznacza 201 przy wejściu do Initialize, 202 po wyborze medium,
 203 po ustawieniu atrybutów, 102 po pobraniu zasobów, 204 przed rejestracją urządzenia,

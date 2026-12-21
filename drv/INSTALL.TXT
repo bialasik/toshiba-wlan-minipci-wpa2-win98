@@ -45,13 +45,22 @@ Never reuse someone else's calibration, MAC address or channel settings.
 5. Copy WIFI.EXE and HWCTL.EXE to C:\WIFITEST. Optionally run WIFILINK.EXE
    to create a desktop shortcut pointing to C:\WIFITEST\WIFI.EXE.
 
-   Open WIFI.EXE. Click Szukaj sieci (Scan), select the network, enter
+   The adapter stays disabled while Windows starts, so TCP/IP does not
+   wait for DHCP over Wi-Fi. Open WIFI.EXE and click Wlacz Wi-Fi (Enable
+   Wi-Fi). The first enable after boot takes up to 30 seconds. Closing
+   WIFI.EXE or clicking Wylacz Wi-Fi (Disable Wi-Fi) disables it again.
+   Run HWCTL.EXE OFF.TXT off once after installing the driver, so the
+   adapter is already disabled at the next startup.
+
+   Then click Szukaj sieci (Scan), select the network, enter
    the WPA2 passphrase and click Polacz (Connect). The actual buttons
    use Polish accents. Click Rozlacz (Disconnect) before scanning again.
    Use 2.4 GHz WPA2-Personal with AES-CCMP for pairwise and group traffic.
 
 Diagnostics from C:\WIFITEST
 
+   HWCTL.EXE ON.TXT on
+   HWCTL.EXE OFF.TXT off
    HWCTL.EXE STATUS.TXT status
    HWCTL.EXE LOG.TXT log
    HWCTL.EXE IP.TXT ip

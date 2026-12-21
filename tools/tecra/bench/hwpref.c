@@ -19,7 +19,8 @@ void WinMainCRTStartup(void) {
     if (get && !get((void*)buf,&n)) {
         for (IP_ADAPTER_INFO *p=(void*)buf;p;p=p->Next) {
             if (!lstrcmpA(p->IpAddressList.IpAddress.String,"192.168.1.82")) eth=p->Index;
-            if (!lstrcmpA(p->IpAddressList.IpAddress.String,"192.168.1.35")) wifi=p->Index;
+            else if (lstrcmpA(p->IpAddressList.IpAddress.String,"0.0.0.0") &&
+                     p->IpAddressList.IpAddress.String[0]) wifi=p->Index;   /* Wi-Fi: druga karta z adresem */
         }
     }
     out("eth=%lu wifi=%lu\r\n",eth,wifi);
@@ -30,10 +31,10 @@ void WinMainCRTStartup(void) {
             MIB_IPFORWARDROW r=t->table[i];
             ip(r.dwForwardDest); out(" "); ip(r.dwForwardNextHop);
             out(" if=%lu proto=%lu metric=%lu",r.dwForwardIfIndex,r.dwForwardProto,r.dwForwardMetric1);
-            if (mode && !lstrcmpA(mode,"prefer") && set && eth && wifi && eth!=wifi &&
+            if (mode && (!lstrcmpA(mode,"prefer") || !lstrcmpA(mode,"inet")) && set && eth && wifi && eth!=wifi &&
                 r.dwForwardIfIndex==eth && r.dwForwardMetric1==1 &&
                 ((!r.dwForwardDest && !r.dwForwardMask && r.dwForwardNextHop==0x0101a8c0) ||
-                 (r.dwForwardDest==0x0001a8c0 && r.dwForwardMask==0x00ffffff && r.dwForwardNextHop==0x5201a8c0))) {
+                 (lstrcmpA(mode,"inet") && r.dwForwardDest==0x0001a8c0 && r.dwForwardMask==0x00ffffff && r.dwForwardNextHop==0x5201a8c0))) {
                 r.dwForwardMetric1=10;
                 out(" set=%lu",set(&r));
             }

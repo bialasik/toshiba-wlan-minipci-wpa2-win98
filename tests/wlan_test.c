@@ -11,6 +11,7 @@ int card_reset(void) { channel=0; return 0; }
 int tune(int ch,const BYTE *ap) { (void)ap; channel=ch; return 0; }
 void trace(const char *msg) { (void)msg; }
 void drain(void) {}
+void card_inquire(void) {}
 int transmit(WORD type,const BYTE *da,const BYTE *p,int n)
 {
     (void)da;
@@ -128,6 +129,32 @@ int main(void)
     cipher[len-1]^=1;
     receive(d,cipher,len);
     assert(rx==2 && st.rx_mic==1);
-    puts("ok   skan, sieć otwarta, timeout, WPA2 M1-M4, CCMP, powtórzenie M3, PN i MIC");
+    /* Podtrzymanie ARP: zapytanie Windows wraca co 2 s; sonda ARP (IP nadawcy 0) i ARP
+     * gratuitous (pytanie o własny adres) go nie zastępują, rozłączenie je kończy. */
+    BYTE arp[42]={255,255,255,255,255,255};
+    BYTE *a=arp+14;
+    memcpy(arp+6,st.mac,6); arp[12]=8; arp[13]=6;
+    a[1]=1; a[2]=8; a[4]=6; a[5]=4; a[7]=1;
+    memcpy(a+8,st.mac,6);
+    a[14]=172; a[15]=20; a[16]=10; a[17]=2;
+    a[24]=172; a[25]=20; a[26]=10; a[27]=1;
+    int before=tx;
+    assert(!send_eth(arp,sizeof arp) && tx==before+1);
+    BYTE probe[42], self[42];
+    memcpy(probe,arp,42); memset(probe+28,0,4);
+    memcpy(self,arp,42); memcpy(self+38,self+28,4);
+    assert(!send_eth(probe,42) && !send_eth(self,42) && tx==before+3);
+    tick(8000,0,NULL);
+    assert(tx==before+3);
+    tick(9200,0,NULL);
+    assert(tx==before+4 && fc==0x4108);
+    tick(9300,0,NULL);
+    assert(tx==before+4);
+    tick(11300,0,NULL);
+    assert(tx==before+5);
+    tick(11400,HWPA_IOC_DISCONNECT,NULL);
+    tick(14000,0,NULL);
+    assert(st.state==HWPA_ST_IDLE && tx==before+5);
+    puts("ok   skan, sieć otwarta, timeout, WPA2 M1-M4, CCMP, powtórzenie M3, PN i MIC, podtrzymanie ARP");
     return 0;
 }
